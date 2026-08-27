@@ -935,27 +935,37 @@ document.getElementById('downloadBtn').onclick = async () => {
   const newFields = state.fields.filter(f => f.origin === 'new');
 
   // Text fields
+  const newTextByName = {};
   newFields.filter(f => f.type === 'text').forEach(f => {
-    const page = pages[f.page];
-    const ph = page.getHeight();
-    const name = uniqueName(form, f.name);
-    const tf = form.createTextField(name);
-    tf.addToPage(page, { x: f.x, y: ph - f.y - f.h, width: f.w, height: f.h, borderWidth: 1 });
+    (newTextByName[f.name] = newTextByName[f.name] || []).push(f);
   });
+  for (const [name, items] of Object.entries(newTextByName)) {
+    const tf = form.getFields().find(x => x.getName() === name) || form.createTextField(name);
+    items.forEach(f => {
+      const page = pages[f.page];
+      const ph = page.getHeight();
+      tf.addToPage(page, { x: f.x, y: ph - f.y - f.h, width: f.w, height: f.h, borderWidth: 1 });
+    });
+  }
 
   // Checkboxes
+  const newCheckboxByName = {};
   newFields.filter(f => f.type === 'checkbox').forEach(f => {
-    const page = pages[f.page];
-    const ph = page.getHeight();
-    const name = uniqueName(form, f.name);
-    const cb = form.createCheckBox(name);
-    cb.addToPage(page, {
-      x: f.x, y: ph - f.y - f.h, width: f.w, height: f.h,
-      borderWidth: 1,
-      borderColor: PDFLib.rgb(0, 0, 0),
-      backgroundColor: PDFLib.rgb(1, 1, 1),
-    });
+    (newCheckboxByName[f.name] = newCheckboxByName[f.name] || []).push(f);
   });
+  for (const [name, items] of Object.entries(newCheckboxByName)) {
+    const cb = form.getFields().find(x => x.getName() === name) || form.createCheckBox(name);
+    items.forEach(f => {
+      const page = pages[f.page];
+      const ph = page.getHeight();
+      cb.addToPage(page, {
+        x: f.x, y: ph - f.y - f.h, width: f.w, height: f.h,
+        borderWidth: 1,
+        borderColor: PDFLib.rgb(0, 0, 0),
+        backgroundColor: PDFLib.rgb(1, 1, 1),
+      });
+    });
+  }
 
   // Radio groups
   const newRadioGroups = {};
@@ -964,8 +974,7 @@ document.getElementById('downloadBtn').onclick = async () => {
     (newRadioGroups[g] = newRadioGroups[g] || []).push(f);
   });
   for (const [groupName, items] of Object.entries(newRadioGroups)) {
-    const name = uniqueName(form, groupName);
-    const rg = form.createRadioGroup(name);
+    const rg = form.getFields().find(x => x.getName() === groupName) || form.createRadioGroup(groupName);
     items.forEach((f, idx) => {
       const page = pages[f.page];
       const ph = page.getHeight();
@@ -1002,15 +1011,6 @@ document.getElementById('downloadBtn').onclick = async () => {
   URL.revokeObjectURL(url);
   showToast(t('toastDownloaded'));
 };
-
-function uniqueName(form, base) {
-  let name = base || 'field';
-  let n = 1;
-  while (form.getFields().some(f => f.getName() === name)) {
-    name = `${base}_${n++}`;
-  }
-  return name;
-}
 
 // ─── Utilities ────────────────────────────────────────────────────────
 function escapeHtml(s) {
