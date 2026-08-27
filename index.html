@@ -477,6 +477,7 @@ async function loadPdf() {
           originalName: displayName,
           radioGroup: type === 'radio' ? name : undefined,
           originalRadioGroup: type === 'radio' ? name : undefined,
+          originalFieldRef: field.ref.objectNumber,
           page: pageIdx,
           x: rect.x,
           y: pageHeight - rect.y - rect.height,
@@ -583,6 +584,7 @@ function attachDrawHandlers(overlay, pageIdx) {
       originalName: null,
       radioGroup: state.tool === 'radio' ? (document.getElementById('radioGroupName').value || 'group1') : undefined,
       originalRadioGroup: undefined,
+      originalFieldRef: null,
       page: pageIdx,
       x: x / s,
       y: y / s,
@@ -833,24 +835,57 @@ document.getElementById('downloadBtn').onclick = async () => {
   const form = doc.getForm();
   const pages = doc.getPages();
 
-  // Step 1: Remove deleted existing fields
-  const deletedExisting = state.fields.filter(f => f.origin === 'existing' && f.deleted);
-  const deletedRadioGroups = new Set();
-  deletedExisting.filter(f => f.type === 'radio').forEach(f => deletedRadioGroups.add(f.originalRadioGroup));
+  const fieldByRef = new Map();
+  form.getFields().forEach(f => fieldByRef.set(f.ref.objectNumber, f));
 
-  for (const groupName of deletedRadioGroups) {
+  // Step 1: Remove deleted existing fields
+  function collectWidgetRefs(field) {
+    return field.acroField.getWidgets()
+      .map(w => doc.context.getObjectRef(w.dict))
+      .filter(Boolean);
+  }
+  function purgeAnnotRefs(refs) {
+    if (!refs.length) return;
+    for (const page of pages) {
+      const annots = page.node.Annots();
+      if (!annots) continue;
+      for (let i = annots.size() - 1; i >= 0; i--) {
+        if (refs.includes(annots.get(i))) annots.remove(i);
+      }
+    }
+  }
+
+  const deletedExisting = state.fields.filter(f => f.origin === 'existing' && f.deleted);
+  const deletedRadioGroupRefs = new Set();
+  deletedExisting.filter(f => f.type === 'radio').forEach(f => deletedRadioGroupRefs.add(f.originalFieldRef));
+
+  for (const fieldRef of deletedRadioGroupRefs) {
     const totalInGroup = state.fields.filter(
-      f => f.origin === 'existing' && f.type === 'radio' && f.originalRadioGroup === groupName
+      f => f.origin === 'existing' && f.type === 'radio' && f.originalFieldRef === fieldRef
     ).length;
     const deletedInGroup = state.fields.filter(
-      f => f.origin === 'existing' && f.type === 'radio' && f.originalRadioGroup === groupName && f.deleted
+      f => f.origin === 'existing' && f.type === 'radio' && f.originalFieldRef === fieldRef && f.deleted
     ).length;
     if (totalInGroup === deletedInGroup) {
-      try { form.removeField(groupName); } catch (e) { console.warn('removeField failed:', groupName, e); }
+      try {
+        const field = fieldByRef.get(fieldRef);
+        if (field) {
+          const refs = collectWidgetRefs(field);
+          form.removeField(field);
+          purgeAnnotRefs(refs);
+        }
+      } catch (e) { console.warn('removeField failed:', fieldRef, e); }
     }
   }
   deletedExisting.filter(f => f.type !== 'radio').forEach(f => {
-    try { form.removeField(f.originalName); } catch (e) { console.warn('removeField failed:', f.originalName, e); }
+    try {
+      const field = fieldByRef.get(f.originalFieldRef);
+      if (field) {
+        const refs = collectWidgetRefs(field);
+        form.removeField(field);
+        purgeAnnotRefs(refs);
+      }
+    } catch (e) { console.warn('removeField failed:', f.originalName, e); }
   });
 
   // Step 2: Rename existing fields
@@ -859,20 +894,20 @@ document.getElementById('downloadBtn').onclick = async () => {
   const renamedRadioGroups = new Map();
   activeExisting.filter(f => f.type === 'radio').forEach(f => {
     if (f.radioGroup && f.originalRadioGroup && f.radioGroup !== f.originalRadioGroup) {
-      renamedRadioGroups.set(f.originalRadioGroup, f.radioGroup);
+      renamedRadioGroups.set(f.originalFieldRef, f.radioGroup);
     }
   });
-  for (const [origGroup, newGroup] of renamedRadioGroups) {
+  for (const [fieldRef, newGroup] of renamedRadioGroups) {
     try {
-      const field = form.getField(origGroup);
+      const field = fieldByRef.get(fieldRef);
       if (field) field.acroField.setPartialName(newGroup);
-    } catch (e) { console.warn('rename radio group failed:', origGroup, e); }
+    } catch (e) { console.warn('rename radio group failed:', fieldRef, e); }
   }
 
   activeExisting.filter(f => f.type !== 'radio').forEach(f => {
     if (f.name !== f.originalName) {
       try {
-        const field = form.getField(f.originalName);
+        const field = fieldByRef.get(f.originalFieldRef);
         if (field) field.acroField.setPartialName(f.name);
       } catch (e) { console.warn('rename failed:', f.originalName, e); }
     }
@@ -883,19 +918,18 @@ document.getElementById('downloadBtn').onclick = async () => {
     if (f.originalX === null) return;
     if (f.x !== f.originalX || f.y !== f.originalY || f.w !== f.originalW || f.h !== f.originalH) {
       try {
-        const lookupName = f.type === 'radio' ? f.originalRadioGroup : f.originalName;
-        const field = form.getField(lookupName);
+        const field = fieldByRef.get(f.originalFieldRef);
         if (!field) return;
         const widgets = field.acroField.getWidgets();
         const wIdx = f.widgetIndex || 0;
         if (widgets[wIdx]) {
           const pageHeight = pages[f.page].getHeight();
-          widgets[wIdx].setRectangle(PDFLib.PDFRectangle.of(
-            f.x,
-            pageHeight - f.y - f.h,
-            f.x + f.w,
-            pageHeight - f.y
-          ));
+          widgets[wIdx].setRectangle({
+            x: f.x,
+            y: pageHeight - f.y - f.h,
+            width: f.w,
+            height: f.h,
+          });
         }
       } catch (e) { console.warn('move/resize failed:', f.name, e); }
     }
@@ -905,27 +939,37 @@ document.getElementById('downloadBtn').onclick = async () => {
   const newFields = state.fields.filter(f => f.origin === 'new');
 
   // Text fields
+  const newTextByName = {};
   newFields.filter(f => f.type === 'text').forEach(f => {
-    const page = pages[f.page];
-    const ph = page.getHeight();
-    const name = uniqueName(form, f.name);
-    const tf = form.createTextField(name);
-    tf.addToPage(page, { x: f.x, y: ph - f.y - f.h, width: f.w, height: f.h, borderWidth: 1 });
+    (newTextByName[f.name] = newTextByName[f.name] || []).push(f);
   });
+  for (const [name, items] of Object.entries(newTextByName)) {
+    const tf = form.getFields().find(x => x.getName() === name) || form.createTextField(name);
+    items.forEach(f => {
+      const page = pages[f.page];
+      const ph = page.getHeight();
+      tf.addToPage(page, { x: f.x, y: ph - f.y - f.h, width: f.w, height: f.h, borderWidth: 1 });
+    });
+  }
 
   // Checkboxes
+  const newCheckboxByName = {};
   newFields.filter(f => f.type === 'checkbox').forEach(f => {
-    const page = pages[f.page];
-    const ph = page.getHeight();
-    const name = uniqueName(form, f.name);
-    const cb = form.createCheckBox(name);
-    cb.addToPage(page, {
-      x: f.x, y: ph - f.y - f.h, width: f.w, height: f.h,
-      borderWidth: 1,
-      borderColor: PDFLib.rgb(0, 0, 0),
-      backgroundColor: PDFLib.rgb(1, 1, 1),
-    });
+    (newCheckboxByName[f.name] = newCheckboxByName[f.name] || []).push(f);
   });
+  for (const [name, items] of Object.entries(newCheckboxByName)) {
+    const cb = form.getFields().find(x => x.getName() === name) || form.createCheckBox(name);
+    items.forEach(f => {
+      const page = pages[f.page];
+      const ph = page.getHeight();
+      cb.addToPage(page, {
+        x: f.x, y: ph - f.y - f.h, width: f.w, height: f.h,
+        borderWidth: 1,
+        borderColor: PDFLib.rgb(0, 0, 0),
+        backgroundColor: PDFLib.rgb(1, 1, 1),
+      });
+    });
+  }
 
   // Radio groups
   const newRadioGroups = {};
@@ -934,8 +978,7 @@ document.getElementById('downloadBtn').onclick = async () => {
     (newRadioGroups[g] = newRadioGroups[g] || []).push(f);
   });
   for (const [groupName, items] of Object.entries(newRadioGroups)) {
-    const name = uniqueName(form, groupName);
-    const rg = form.createRadioGroup(name);
+    const rg = form.getFields().find(x => x.getName() === groupName) || form.createRadioGroup(groupName);
     items.forEach((f, idx) => {
       const page = pages[f.page];
       const ph = page.getHeight();
@@ -972,15 +1015,6 @@ document.getElementById('downloadBtn').onclick = async () => {
   URL.revokeObjectURL(url);
   showToast(t('toastDownloaded'));
 };
-
-function uniqueName(form, base) {
-  let name = base || 'field';
-  let n = 1;
-  while (form.getFields().some(f => f.getName() === name)) {
-    name = `${base}_${n++}`;
-  }
-  return name;
-}
 
 // ─── Utilities ────────────────────────────────────────────────────────
 function escapeHtml(s) {
