@@ -477,6 +477,7 @@ async function loadPdf() {
           originalName: displayName,
           radioGroup: type === 'radio' ? name : undefined,
           originalRadioGroup: type === 'radio' ? name : undefined,
+          originalFieldRef: field.ref.objectNumber,
           page: pageIdx,
           x: rect.x,
           y: pageHeight - rect.y - rect.height,
@@ -583,6 +584,7 @@ function attachDrawHandlers(overlay, pageIdx) {
       originalName: null,
       radioGroup: state.tool === 'radio' ? (document.getElementById('radioGroupName').value || 'group1') : undefined,
       originalRadioGroup: undefined,
+      originalFieldRef: null,
       page: pageIdx,
       x: x / s,
       y: y / s,
@@ -833,6 +835,9 @@ document.getElementById('downloadBtn').onclick = async () => {
   const form = doc.getForm();
   const pages = doc.getPages();
 
+  const fieldByRef = new Map();
+  form.getFields().forEach(f => fieldByRef.set(f.ref.objectNumber, f));
+
   // Step 1: Remove deleted existing fields
   function collectWidgetRefs(field) {
     return field.acroField.getWidgets()
@@ -851,30 +856,30 @@ document.getElementById('downloadBtn').onclick = async () => {
   }
 
   const deletedExisting = state.fields.filter(f => f.origin === 'existing' && f.deleted);
-  const deletedRadioGroups = new Set();
-  deletedExisting.filter(f => f.type === 'radio').forEach(f => deletedRadioGroups.add(f.originalRadioGroup));
+  const deletedRadioGroupRefs = new Set();
+  deletedExisting.filter(f => f.type === 'radio').forEach(f => deletedRadioGroupRefs.add(f.originalFieldRef));
 
-  for (const groupName of deletedRadioGroups) {
+  for (const fieldRef of deletedRadioGroupRefs) {
     const totalInGroup = state.fields.filter(
-      f => f.origin === 'existing' && f.type === 'radio' && f.originalRadioGroup === groupName
+      f => f.origin === 'existing' && f.type === 'radio' && f.originalFieldRef === fieldRef
     ).length;
     const deletedInGroup = state.fields.filter(
-      f => f.origin === 'existing' && f.type === 'radio' && f.originalRadioGroup === groupName && f.deleted
+      f => f.origin === 'existing' && f.type === 'radio' && f.originalFieldRef === fieldRef && f.deleted
     ).length;
     if (totalInGroup === deletedInGroup) {
       try {
-        const field = form.getField(groupName);
+        const field = fieldByRef.get(fieldRef);
         if (field) {
           const refs = collectWidgetRefs(field);
           form.removeField(field);
           purgeAnnotRefs(refs);
         }
-      } catch (e) { console.warn('removeField failed:', groupName, e); }
+      } catch (e) { console.warn('removeField failed:', fieldRef, e); }
     }
   }
   deletedExisting.filter(f => f.type !== 'radio').forEach(f => {
     try {
-      const field = form.getField(f.originalName);
+      const field = fieldByRef.get(f.originalFieldRef);
       if (field) {
         const refs = collectWidgetRefs(field);
         form.removeField(field);
@@ -889,20 +894,20 @@ document.getElementById('downloadBtn').onclick = async () => {
   const renamedRadioGroups = new Map();
   activeExisting.filter(f => f.type === 'radio').forEach(f => {
     if (f.radioGroup && f.originalRadioGroup && f.radioGroup !== f.originalRadioGroup) {
-      renamedRadioGroups.set(f.originalRadioGroup, f.radioGroup);
+      renamedRadioGroups.set(f.originalFieldRef, f.radioGroup);
     }
   });
-  for (const [origGroup, newGroup] of renamedRadioGroups) {
+  for (const [fieldRef, newGroup] of renamedRadioGroups) {
     try {
-      const field = form.getField(origGroup);
+      const field = fieldByRef.get(fieldRef);
       if (field) field.acroField.setPartialName(newGroup);
-    } catch (e) { console.warn('rename radio group failed:', origGroup, e); }
+    } catch (e) { console.warn('rename radio group failed:', fieldRef, e); }
   }
 
   activeExisting.filter(f => f.type !== 'radio').forEach(f => {
     if (f.name !== f.originalName) {
       try {
-        const field = form.getField(f.originalName);
+        const field = fieldByRef.get(f.originalFieldRef);
         if (field) field.acroField.setPartialName(f.name);
       } catch (e) { console.warn('rename failed:', f.originalName, e); }
     }
@@ -913,19 +918,18 @@ document.getElementById('downloadBtn').onclick = async () => {
     if (f.originalX === null) return;
     if (f.x !== f.originalX || f.y !== f.originalY || f.w !== f.originalW || f.h !== f.originalH) {
       try {
-        const lookupName = f.type === 'radio' ? f.originalRadioGroup : f.originalName;
-        const field = form.getField(lookupName);
+        const field = fieldByRef.get(f.originalFieldRef);
         if (!field) return;
         const widgets = field.acroField.getWidgets();
         const wIdx = f.widgetIndex || 0;
         if (widgets[wIdx]) {
           const pageHeight = pages[f.page].getHeight();
-          widgets[wIdx].setRectangle(PDFLib.PDFRectangle.of(
-            f.x,
-            pageHeight - f.y - f.h,
-            f.x + f.w,
-            pageHeight - f.y
-          ));
+          widgets[wIdx].setRectangle({
+            x: f.x,
+            y: pageHeight - f.y - f.h,
+            width: f.w,
+            height: f.h,
+          });
         }
       } catch (e) { console.warn('move/resize failed:', f.name, e); }
     }
