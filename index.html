@@ -834,6 +834,22 @@ document.getElementById('downloadBtn').onclick = async () => {
   const pages = doc.getPages();
 
   // Step 1: Remove deleted existing fields
+  function collectWidgetRefs(field) {
+    return field.acroField.getWidgets()
+      .map(w => doc.context.getObjectRef(w.dict))
+      .filter(Boolean);
+  }
+  function purgeAnnotRefs(refs) {
+    if (!refs.length) return;
+    for (const page of pages) {
+      const annots = page.node.Annots();
+      if (!annots) continue;
+      for (let i = annots.size() - 1; i >= 0; i--) {
+        if (refs.includes(annots.get(i))) annots.remove(i);
+      }
+    }
+  }
+
   const deletedExisting = state.fields.filter(f => f.origin === 'existing' && f.deleted);
   const deletedRadioGroups = new Set();
   deletedExisting.filter(f => f.type === 'radio').forEach(f => deletedRadioGroups.add(f.originalRadioGroup));
@@ -846,11 +862,25 @@ document.getElementById('downloadBtn').onclick = async () => {
       f => f.origin === 'existing' && f.type === 'radio' && f.originalRadioGroup === groupName && f.deleted
     ).length;
     if (totalInGroup === deletedInGroup) {
-      try { form.removeField(groupName); } catch (e) { console.warn('removeField failed:', groupName, e); }
+      try {
+        const field = form.getField(groupName);
+        if (field) {
+          const refs = collectWidgetRefs(field);
+          form.removeField(field);
+          purgeAnnotRefs(refs);
+        }
+      } catch (e) { console.warn('removeField failed:', groupName, e); }
     }
   }
   deletedExisting.filter(f => f.type !== 'radio').forEach(f => {
-    try { form.removeField(f.originalName); } catch (e) { console.warn('removeField failed:', f.originalName, e); }
+    try {
+      const field = form.getField(f.originalName);
+      if (field) {
+        const refs = collectWidgetRefs(field);
+        form.removeField(field);
+        purgeAnnotRefs(refs);
+      }
+    } catch (e) { console.warn('removeField failed:', f.originalName, e); }
   });
 
   // Step 2: Rename existing fields
